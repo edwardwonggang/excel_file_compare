@@ -1,0 +1,10 @@
+.vscode/**
+src/**
+scripts/**
+tsconfig.json
+.specstory/**
+agent-transcripts/**
+*.map
+**/*.map
+*.vsix
+node_modules/**

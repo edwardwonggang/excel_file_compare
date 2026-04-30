@@ -1,0 +1,1050 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src {{CSP_SOURCE}} 'unsafe-inline'; script-src 'nonce-{{NONCE}}';">
+  <style>
+    :root { --diff-font-size: var(--vscode-editor-font-size); }
+
+    body {
+      margin: 0;
+      font-family: var(--vscode-editor-font-family);
+      font-size: var(--diff-font-size);
+      background: var(--vscode-editor-background);
+      color: var(--vscode-editor-foreground);
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+    }
+
+    .bar {
+      height: 34px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--vscode-panel-border);
+      font-family: var(--vscode-font-family);
+      font-size: var(--vscode-font-size);
+    }
+
+    .spacer { flex: 1; }
+    .status { font-size: 12px; color: var(--vscode-descriptionForeground); }
+    .success { color: var(--vscode-terminal-ansiGreen); }
+    .fail { color: var(--vscode-terminal-ansiRed); }
+
+    button {
+      border: 0;
+      background: var(--vscode-button-secondaryBackground);
+      color: var(--vscode-button-secondaryForeground);
+      padding: 4px 9px;
+      cursor: pointer;
+    }
+
+    .grid {
+      position: relative;
+      height: calc(100vh - 51px);
+      overflow: hidden;
+      padding-right: 18px;
+    }
+
+    canvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      cursor: default;
+    }
+
+    .left-canvas { left: 0; }
+    .right-canvas { left: 50%; }
+
+    #scrollbar {
+      position: absolute;
+      right: 2px;
+      top: 2px;
+      width: 16px;
+      height: calc(100% - 4px);
+      z-index: 6;
+      border-radius: 9px;
+      background: #fff;
+      border: 1px solid var(--vscode-panel-border);
+      cursor: pointer;
+    }
+
+    #thumb {
+      position: absolute;
+      left: 3px;
+      width: 10px;
+      min-height: 24px;
+      border-radius: 7px;
+      background: rgba(120, 120, 120, .55);
+    }
+
+    #xscroll {
+      position: fixed;
+      left: 0;
+      right: 18px;
+      bottom: 0;
+      height: 16px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      background: var(--vscode-editor-background);
+      border-top: 1px solid var(--vscode-panel-border);
+      z-index: 8;
+    }
+
+    #xscrollInner { height: 1px; }
+
+    #detailCanvas {
+      position: fixed;
+      left: 0;
+      right: 18px;
+      bottom: 16px;
+      height: 0;
+      border-top: 1px solid var(--vscode-panel-border);
+      background: var(--vscode-editor-background);
+      z-index: 7;
+      display: none;
+    }
+
+    #zoomControl {
+      position: fixed;
+      right: 26px;
+      bottom: 20px;
+      z-index: 9;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px;
+      background: var(--vscode-editor-background);
+      border: 1px solid var(--vscode-panel-border);
+      font-family: var(--vscode-font-family);
+      font-size: 12px;
+    }
+
+    #zoomControl button {
+      min-width: 22px;
+      padding: 1px 5px;
+    }
+
+    #zoomText {
+      min-width: 42px;
+      text-align: center;
+      color: var(--vscode-editor-foreground);
+    }
+
+    #goto {
+      display: none;
+      position: fixed;
+      top: 45px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      background: var(--vscode-quickInput-background);
+      border: 1px solid var(--vscode-focusBorder);
+      padding: 10px;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, .35);
+      font-family: var(--vscode-font-family);
+    }
+
+    #goto input {
+      width: 180px;
+      background: var(--vscode-input-background);
+      color: var(--vscode-input-foreground);
+      border: 1px solid var(--vscode-input-border);
+      padding: 5px;
+    }
+  </style>
+</head>
+<body>
+
+<div class="bar">
+  <span class="spacer"></span>
+  <span class="status" id="statusText"></span>
+  <button id="save">Save to Excel</button>
+</div>
+
+<div class="grid" id="grid">
+  <canvas id="leftCanvas" class="left-canvas"></canvas>
+  <canvas id="rightCanvas" class="right-canvas"></canvas>
+  <div id="scrollbar">
+    <canvas id="overviewCanvas"></canvas>
+    <div id="thumb"></div>
+  </div>
+</div>
+
+<canvas id="detailCanvas"></canvas>
+<div id="xscroll"><div id="xscrollInner"></div></div>
+
+<div id="zoomControl">
+  <button id="zoomOut" title="Zoom out">-</button>
+  <span id="zoomText">110%</span>
+  <button id="zoomIn" title="Zoom in">+</button>
+</div>
+
+<div id="goto">
+  <input id="gotoInput" placeholder="Go to line">
+</div>
+
+<script nonce="{{NONCE}}">{{PAPAPARSE_JS}}</script>
+<script nonce="{{NONCE}}">
+(function () {
+  var vscode = acquireVsCodeApi();
+  var rows = [];
+  var sessionId = 0;
+  var rowHeight = 20;
+  var virtualTop = 0;
+  var lineToIndexLeft = new Map();
+  var lineToIndexRight = new Map();
+  var renderedStart = 0;
+  var needsRender = false;
+  var maxLineChars = 80;
+  var dragging = false;
+  var dragOffset = 0;
+  var zoomPercent = 110;
+  var baseFontPx = 13;
+  var estimatedCharWidth = 8;
+  var lineNumberWidth = 64;
+  var gutterWidth = 24;
+  var scrollLeft = 0;
+  var lastAppliedHunkId = undefined;
+  var lastAppliedAnchorRatio = undefined;
+  var selection = undefined;
+  var isSelectingText = false;
+  var selectionMoved = false;
+  var lastPointer = undefined;
+  var autoScrollFrame = 0;
+  var actionButtons = [];
+  var selectedHunkId = undefined;
+  var detailHeight = 0;
+
+  var leftCanvas = document.getElementById('leftCanvas');
+  var rightCanvas = document.getElementById('rightCanvas');
+  var overviewCanvas = document.getElementById('overviewCanvas');
+  var detailCanvas = document.getElementById('detailCanvas');
+  var leftCtx = leftCanvas.getContext('2d');
+  var rightCtx = rightCanvas.getContext('2d');
+  var overviewCtx = overviewCanvas.getContext('2d');
+  var detailCtx = detailCanvas.getContext('2d');
+  var overviewHunks = [];
+  var flashedHunkId = undefined;
+  var flashUntil = 0;
+  var originalEditorFontPx = readEditorFontPx();
+
+  function setStatus(msg, cls) {
+    statusText.textContent = msg;
+    statusText.className = 'status ' + (cls || '');
+  }
+
+  function applyZoom() {
+    baseFontPx = originalEditorFontPx;
+    var fontPx = Math.max(9, Math.min(32, Math.round(baseFontPx * zoomPercent) / 100));
+    rowHeight = Math.max(16, Math.round(fontPx * 1.55));
+    document.documentElement.style.setProperty('--diff-font-size', fontPx + 'px');
+    document.documentElement.style.setProperty('--row-height', rowHeight + 'px');
+    estimatedCharWidth = Math.max(6, fontPx * 0.62);
+    updateLineNumberWidth();
+    renderZoomControl();
+  }
+
+  function renderZoomControl() {
+    zoomText.textContent = zoomPercent + '%';
+  }
+
+  function readEditorFontPx() {
+    var root = getComputedStyle(document.documentElement);
+    var configured = root.getPropertyValue('--vscode-editor-font-size');
+    var parsed = parseFloat(configured);
+    if (isFinite(parsed) && parsed > 0) return parsed;
+    var bodyPx = parseFloat(getComputedStyle(document.body).fontSize || '13px');
+    return isFinite(bodyPx) && bodyPx > 0 ? bodyPx : 13;
+  }
+
+  function updateLineNumberWidth() {
+    var maxLineNo = 0;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].leftNo !== '') maxLineNo = Math.max(maxLineNo, Number(rows[i].leftNo) || 0);
+      if (rows[i].rightNo !== '') maxLineNo = Math.max(maxLineNo, Number(rows[i].rightNo) || 0);
+    }
+    var digits = Math.max(3, String(maxLineNo).length);
+    lineNumberWidth = Math.max(64, Math.ceil(digits * estimatedCharWidth + 26));
+  }
+
+  function setZoomPercent(value, persist) {
+    zoomPercent = Math.max(75, Math.min(220, Math.round(value / 5) * 5));
+    applyZoom();
+    updateHorizontalWidth();
+    if (persist) {
+      vscode.postMessage({ type: 'zoom', sessionId: sessionId, zoomPercent: zoomPercent });
+    }
+  }
+
+  document.getElementById('save').addEventListener('click', function () {
+    setStatus('Saving...');
+    vscode.postMessage({ type: 'save', sessionId: sessionId });
+  });
+
+  zoomOut.addEventListener('click', function () { zoomFont(-1, grid.getBoundingClientRect().top + grid.clientHeight / 2); });
+  zoomIn.addEventListener('click', function () { zoomFont(1, grid.getBoundingClientRect().top + grid.clientHeight / 2); });
+  zoomControl.addEventListener('wheel', function (e) {
+    if (e.deltaY === 0) return;
+    e.preventDefault();
+    zoomFont(e.deltaY < 0 ? 1 : -1, grid.getBoundingClientRect().top + grid.clientHeight / 2);
+  }, { passive: false });
+
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (d.type === 'render') {
+      sessionId = d.sessionId;
+      rows = d.rows || [];
+      if (typeof d.zoomPercent === 'number' && isFinite(d.zoomPercent)) {
+        zoomPercent = Math.max(75, Math.min(220, Math.round(d.zoomPercent / 5) * 5));
+        renderZoomControl();
+      }
+      lastAppliedHunkId = d.focusHunkId;
+      lastAppliedAnchorRatio = d.focusAnchorRatio;
+      doRender(d);
+    } else if (d.type === 'saveResult') {
+      if (d.ok) {
+        setStatus('Saved!', 'success');
+        setTimeout(function () { setStatus(''); }, 3000);
+      } else {
+        setStatus('Save failed: ' + (d.error || 'unknown'), 'fail');
+        setTimeout(function () { setStatus(''); }, 5000);
+      }
+    }
+  });
+
+  function doRender(data) {
+    buildMaps();
+    computeMaxLineChars();
+    applyZoom();
+    if (selectedHunkId !== undefined && !rows.some(function (r) { return r.hunkId === selectedHunkId; })) {
+      selectedHunkId = undefined;
+    }
+    updateDetailLayout();
+    
+    if (data.focusHunkId !== undefined) {
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].hunkId === data.focusHunkId) {
+          var ratio = (data.focusAnchorRatio !== undefined && isFinite(data.focusAnchorRatio))
+            ? Math.max(0, Math.min(1, data.focusAnchorRatio))
+            : 0.5;
+          virtualTop = Math.max(0, (rows[i].id * rowHeight) - Math.floor(Math.max(1, grid.clientHeight - rowHeight) * ratio));
+          break;
+        }
+      }
+    }
+
+    resizeCanvases();
+    renderRows();
+    renderOverview();
+    updateThumbNow();
+    flashHunkIfNeeded();
+  }
+
+  function resizeCanvases() {
+    var width = Math.floor(grid.clientWidth / 2);
+    var height = grid.clientHeight;
+    configureCanvas(leftCanvas, leftCtx, width, height);
+    configureCanvas(rightCanvas, rightCtx, width, height);
+    configureCanvas(overviewCanvas, overviewCtx, scrollbar.clientWidth, scrollbar.clientHeight);
+    configureCanvas(detailCanvas, detailCtx, window.innerWidth - 18, detailHeight);
+    setCanvasTextStyle(leftCtx);
+    setCanvasTextStyle(rightCtx);
+    setCanvasTextStyle(detailCtx);
+  }
+
+  function configureCanvas(canvas, ctx, cssWidth, cssHeight) {
+    var ratio = Math.max(1, window.devicePixelRatio || 1);
+    var pixelWidth = Math.max(1, Math.floor(cssWidth * ratio));
+    var pixelHeight = Math.max(1, Math.floor(cssHeight * ratio));
+    canvas.style.width = cssWidth + 'px';
+    canvas.style.height = cssHeight + 'px';
+    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+      canvas.width = pixelWidth;
+      canvas.height = pixelHeight;
+    }
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+  }
+
+  function setCanvasTextStyle(ctx) {
+    ctx.font = getFontSize() + 'px ' + getComputedStyle(document.body).fontFamily;
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  function buildMaps() {
+    lineToIndexLeft = new Map();
+    lineToIndexRight = new Map();
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (r.leftNo !== '') lineToIndexLeft.set(Number(r.leftNo), i);
+      if (r.rightNo !== '') lineToIndexRight.set(Number(r.rightNo), i);
+    }
+  }
+
+  function computeMaxLineChars() {
+    maxLineChars = 80;
+    for (var i = 0; i < rows.length; i++) {
+      maxLineChars = Math.max(maxLineChars, rows[i].left.length, rows[i].right.length);
+    }
+  }
+
+  function updateHorizontalWidth() {
+    var width = lineNumberWidth + gutterWidth + Math.ceil(maxLineChars * estimatedCharWidth) + 120;
+    xscrollInner.style.width = width + 'px';
+    scrollLeft = Math.max(0, Math.min(maxScrollLeft(), scrollLeft));
+    syncHorizontal();
+  }
+
+  function renderRows() {
+    var start = Math.max(0, Math.floor(virtualTop / rowHeight) - 5);
+    var visible = Math.ceil(grid.clientHeight / rowHeight) + 10;
+    var end = Math.min(rows.length, start + visible);
+
+    leftCtx.clearRect(0, 0, leftCanvas.clientWidth, leftCanvas.clientHeight);
+    rightCtx.clearRect(0, 0, rightCanvas.clientWidth, rightCanvas.clientHeight);
+    actionButtons = [];
+    setCanvasTextStyle(leftCtx);
+    setCanvasTextStyle(rightCtx);
+
+    for (var i = start; i < end; i++) {
+      var row = rows[i];
+      var y = (i * rowHeight) - virtualTop;
+      // Left canvas shows left side content
+      renderRowContent(leftCtx, row, 'left', y);
+      // Right canvas shows right side content  
+      renderRowContent(rightCtx, row, 'right', y);
+    }
+    drawPaneDivider();
+    renderDetail();
+    renderedStart = start;
+  }
+
+  function drawPaneDivider() {
+    var color = getComputedStyle(document.documentElement).getPropertyValue('--vscode-panel-border') || 'rgba(128, 128, 128, .55)';
+    leftCtx.save();
+    leftCtx.strokeStyle = color;
+    leftCtx.lineWidth = 1;
+    leftCtx.beginPath();
+    leftCtx.moveTo(leftCanvas.clientWidth - 0.5, 0);
+    leftCtx.lineTo(leftCanvas.clientWidth - 0.5, leftCanvas.clientHeight);
+    leftCtx.stroke();
+    leftCtx.restore();
+
+    rightCtx.save();
+    rightCtx.strokeStyle = color;
+    rightCtx.lineWidth = 1;
+    rightCtx.beginPath();
+    rightCtx.moveTo(0.5, 0);
+    rightCtx.lineTo(0.5, rightCanvas.clientHeight);
+    rightCtx.stroke();
+    rightCtx.restore();
+  }
+
+  function renderRowContent(ctx, row, side, y) {
+    var values = side === 'left' ? 
+      Papa.parse(row.left || '', { delimiter: ',', skipEmptyLines: false }).data[0] || [''] :
+      Papa.parse(row.right || '', { delimiter: ',', skipEmptyLines: false }).data[0] || [''];
+    var other = side === 'left' ? 
+      Papa.parse(row.right || '', { delimiter: ',', skipEmptyLines: false }).data[0] || [''] :
+      Papa.parse(row.left || '', { delimiter: ',', skipEmptyLines: false }).data[0] || [''];
+    var count = Math.max(values.length, other.length, 1);
+    var lineText = csvLineText(values, count);
+
+    var lineNo = side === 'left' ? row.leftNo : row.rightNo;
+    
+    ctx.fillStyle = getRowBgColor(row, side);
+    ctx.fillRect(0, Math.round(y), ctx.canvas.clientWidth, rowHeight);
+
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--vscode-editorLineNumber-foreground') || '#999';
+    ctx.textAlign = 'right';
+    ctx.fillText(String(lineNo || ''), lineNumberWidth - 8, Math.round(y + rowHeight * 0.75));
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(lineNumberWidth + gutterWidth, Math.round(y), Math.max(0, ctx.canvas.clientWidth - lineNumberWidth - gutterWidth), rowHeight);
+    ctx.clip();
+    renderSelectionHighlight(ctx, side, row.id, lineText, y);
+    var x = lineNumberWidth + gutterWidth - scrollLeft;
+    ctx.textAlign = 'left';
+    for (var ci = 0; ci < count; ci++) {
+      var color = getFieldColor(ci);
+      ctx.fillStyle = color;
+      
+      var text = csvCellText(values[ci]);
+      ctx.fillText(text, Math.round(x), Math.round(y + rowHeight * 0.75));
+      x += ctx.measureText(text).width;
+      
+      if (ci < count - 1) {
+        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--vscode-editor-foreground') || '#333';
+        ctx.fillText(',', Math.round(x), Math.round(y + rowHeight * 0.75));
+        x += estimatedCharWidth;
+      }
+    }
+    ctx.restore();
+    renderActionButton(ctx, row, side, y);
+  }
+
+  function renderActionButton(ctx, row, side, y) {
+    if (row.kind === 'same' || row.hunkId === undefined) return;
+    var direction = side === 'left' ? 'leftToRight' : 'rightToLeft';
+    if (side === 'left' && row.leftNo === '') return;
+    if (side === 'right' && row.rightNo === '') return;
+    var size = Math.max(14, Math.min(22, rowHeight - 4));
+    var x = side === 'left' ? ctx.canvas.clientWidth - size - 8 : 8;
+    var yy = Math.round(y + (rowHeight - size) / 2);
+    ctx.save();
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--vscode-button-secondaryBackground') || '#4b5563';
+    ctx.fillRect(x, yy, size, size);
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--vscode-button-secondaryForeground') || '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = Math.max(11, size - 5) + 'px ' + getComputedStyle(document.body).fontFamily;
+    ctx.fillText(side === 'left' ? '>' : '<', x + size / 2, yy + size / 2 + 0.5);
+    ctx.restore();
+    actionButtons.push({ side: side, rowId: row.id, hunkId: row.hunkId, direction: direction, x: x, y: yy, w: size, h: size });
+  }
+
+  function csvLineText(values, count) {
+    var parts = [];
+    for (var i = 0; i < count; i++) {
+      parts.push(csvCellText(values[i]));
+    }
+    return parts.join(',');
+  }
+
+  function renderSelectionHighlight(ctx, side, rowId, lineText, y) {
+    var range = getSelectionRangeForRow(side, rowId, lineText.length);
+    if (!range) return;
+    var startX = lineNumberWidth + gutterWidth - scrollLeft + measureTextPrefix(ctx, lineText, range.start);
+    var endX = lineNumberWidth + gutterWidth - scrollLeft + measureTextPrefix(ctx, lineText, range.end);
+    if (endX <= startX) return;
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--vscode-editor-selectionBackground') || 'rgba(90, 140, 220, .45)';
+    ctx.fillRect(Math.round(startX), Math.round(y), Math.ceil(endX - startX), rowHeight);
+  }
+
+  function measureTextPrefix(ctx, text, end) {
+    return end <= 0 ? 0 : ctx.measureText(text.slice(0, end)).width;
+  }
+
+  function getSelectionRangeForRow(side, rowId, lineLength) {
+    var normalized = normalizedSelection();
+    if (!normalized || normalized.side !== side || rowId < normalized.start.row || rowId > normalized.end.row) return undefined;
+    var start = rowId === normalized.start.row ? normalized.start.ch : 0;
+    var end = rowId === normalized.end.row ? normalized.end.ch : lineLength;
+    start = Math.max(0, Math.min(lineLength, start));
+    end = Math.max(0, Math.min(lineLength, end));
+    return end > start ? { start: start, end: end } : undefined;
+  }
+
+  function normalizedSelection() {
+    if (!selection || selection.start.side !== selection.end.side) return undefined;
+    var a = selection.start;
+    var b = selection.end;
+    if (a.row > b.row || (a.row === b.row && a.ch > b.ch)) {
+      return { side: a.side, start: b, end: a };
+    }
+    return { side: a.side, start: a, end: b };
+  }
+
+  function csvCellText(value) {
+    if (value === null || value === undefined) return '';
+    var text = String(value);
+    if (/[",\r\n]/.test(text) || /^\s|\s$/.test(text)) {
+      return '"' + text.replace(/"/g, '""') + '"';
+    }
+    return text;
+  }
+
+  function getRowBgColor(row, side) {
+    if (row.hunkId !== undefined && row.hunkId === selectedHunkId) {
+      return side === 'left' ? 'rgba(244, 67, 54, 0.28)' : 'rgba(76, 175, 80, 0.28)';
+    }
+    if (row.kind === 'same') return 'transparent';
+    if (row.kind === 'change') {
+      return side === 'left' ? 'rgba(244, 67, 54, 0.18)' : 'rgba(76, 175, 80, 0.18)';
+    }
+    if (row.kind === 'leftOnly') {
+      return side === 'left' ? 'rgba(244, 67, 54, 0.18)' : 'rgba(128, 128, 128, 0.08)';
+    }
+    if (row.kind === 'rightOnly') {
+      return side === 'left' ? 'rgba(128, 128, 128, 0.08)' : 'rgba(76, 175, 80, 0.18)';
+    }
+    return 'transparent';
+  }
+
+  function getFieldColor(index) {
+    var colors = ['#0000ff', '#008000', '#ff0000', '#098658', '#795e26', '#af00db', '#0070c1', '#267f99'];
+    return colors[index % 8];
+  }
+
+  function renderDetail() {
+    if (detailHeight === 0) return;
+    detailCtx.clearRect(0, 0, detailCanvas.clientWidth, detailCanvas.clientHeight);
+    setCanvasTextStyle(detailCtx);
+    detailCtx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--vscode-editor-background') || '#fff';
+    detailCtx.fillRect(0, 0, detailCanvas.clientWidth, detailCanvas.clientHeight);
+    detailCtx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--vscode-panel-border') || '#ccc';
+    detailCtx.beginPath();
+    detailCtx.moveTo(0, 0.5);
+    detailCtx.lineTo(detailCanvas.clientWidth, 0.5);
+    detailCtx.stroke();
+    var row = selectedHunkId === undefined ? undefined : rows.find(function (r) { return r.hunkId === selectedHunkId; });
+    if (!row) {
+      return;
+    }
+    var left = getRowCsvText(row, 'left');
+    var right = getRowCsvText(row, 'right');
+    var diff = computeInlineDiff(left, right);
+    renderDetailLine('Left', left, diff.left, 12, 32, 'rgba(244, 67, 54, 0.22)');
+    renderDetailLine('Right', right, diff.right, 12, 68, 'rgba(76, 175, 80, 0.22)');
+  }
+
+  function renderDetailLine(label, text, ranges, x, y, highlightColor) {
+    var labelColor = getComputedStyle(document.documentElement).getPropertyValue('--vscode-editorLineNumber-foreground') || '#777';
+    detailCtx.fillStyle = labelColor;
+    detailCtx.textAlign = 'right';
+    detailCtx.fillText(label, x + 48, y);
+    var textX = x + 64;
+    detailCtx.save();
+    detailCtx.beginPath();
+    detailCtx.rect(textX, y - rowHeight + 4, Math.max(0, detailCanvas.clientWidth - textX - 12), rowHeight + 8);
+    detailCtx.clip();
+    for (var i = 0; i < ranges.length; i++) {
+      var r = ranges[i];
+      var startX = textX + measureTextPrefix(detailCtx, text, r.start);
+      var endX = textX + measureTextPrefix(detailCtx, text, r.end);
+      detailCtx.fillStyle = highlightColor;
+      detailCtx.fillRect(Math.round(startX), y - rowHeight + 4, Math.ceil(endX - startX), rowHeight + 6);
+    }
+    detailCtx.textAlign = 'left';
+    detailCtx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--vscode-editor-foreground') || '#222';
+    detailCtx.fillText(text, textX, y);
+    detailCtx.restore();
+  }
+
+  function updateDetailLayout() {
+    var hasSelection = selectedHunkId !== undefined && rows.some(function (r) { return r.hunkId === selectedHunkId; });
+    detailHeight = hasSelection ? 96 : 0;
+    detailCanvas.style.display = hasSelection ? 'block' : 'none';
+    detailCanvas.style.height = detailHeight + 'px';
+    grid.style.height = 'calc(100vh - ' + (51 + detailHeight) + 'px)';
+    xscroll.style.bottom = '0';
+  }
+
+  function computeInlineDiff(left, right) {
+    if (left === right) return { left: [], right: [] };
+    var prefix = 0;
+    var min = Math.min(left.length, right.length);
+    while (prefix < min && left[prefix] === right[prefix]) prefix++;
+    var leftSuffix = left.length - 1;
+    var rightSuffix = right.length - 1;
+    while (leftSuffix >= prefix && rightSuffix >= prefix && left[leftSuffix] === right[rightSuffix]) {
+      leftSuffix--;
+      rightSuffix--;
+    }
+    return {
+      left: leftSuffix + 1 > prefix ? [{ start: prefix, end: leftSuffix + 1 }] : [],
+      right: rightSuffix + 1 > prefix ? [{ start: prefix, end: rightSuffix + 1 }] : []
+    };
+  }
+
+  function getFontSize() {
+    return Math.max(9, Math.min(32, Math.round(baseFontPx * zoomPercent) / 100));
+  }
+
+  function requestRender() {
+    if (needsRender) return;
+    needsRender = true;
+    requestAnimationFrame(function () {
+      needsRender = false;
+      renderRows();
+      renderOverview();
+      updateThumbNow();
+    });
+  }
+
+  grid.addEventListener('wheel', function (e) {
+    if (e.deltaX !== 0 || e.deltaY !== 0) { e.preventDefault(); }
+    if (e.ctrlKey && e.deltaY !== 0) {
+      zoomFont(e.deltaY < 0 ? 1 : -1, e.clientY);
+      return;
+    }
+    if (e.deltaX !== 0) {
+      scrollLeft = Math.max(0, Math.min(maxScrollLeft(), scrollLeft + normalizeWheelDelta(e.deltaX, e.deltaMode, leftCanvas.clientWidth) * 1.15));
+      requestRender();
+      syncHorizontal();
+    }
+    if (e.deltaY !== 0) {
+      var delta = normalizeWheelDelta(e.deltaY, e.deltaMode, grid.clientHeight);
+      virtualTop = Math.max(0, Math.min(maxTop(), virtualTop + delta * 1.35));
+      requestRender();
+    }
+  }, { passive: false });
+
+  function normalizeWheelDelta(value, mode, pageSize) {
+    if (mode === 1) return value * rowHeight;
+    if (mode === 2) return value * pageSize;
+    return value;
+  }
+
+  function zoomFont(direction, clientY) {
+    var rect = grid.getBoundingClientRect();
+    var localY = Math.max(0, Math.min(grid.clientHeight, clientY - rect.top));
+    var anchor = (virtualTop + localY) / rowHeight;
+    setZoomPercent(zoomPercent + direction * 5, true);
+    virtualTop = Math.max(0, Math.min(maxTop(), Math.round(anchor * rowHeight - localY)));
+    requestRender();
+  }
+
+  function maxTop() {
+    return Math.max(0, rows.length * rowHeight - grid.clientHeight);
+  }
+
+  function maxScrollLeft() {
+    return Math.max(0, xscroll.scrollWidth - xscroll.clientWidth);
+  }
+
+  function updateThumbNow() {
+    var track = scrollbar.clientHeight;
+    var total = Math.max(rows.length * rowHeight, grid.clientHeight);
+    var h = Math.max(22, Math.floor((grid.clientHeight / total) * track));
+    var top = maxTop() === 0 ? 0 : Math.floor((virtualTop / maxTop()) * (track - h));
+    thumb.style.height = h + 'px';
+    thumb.style.top = top + 'px';
+  }
+
+  function syncHorizontal() {
+    xscroll.scrollLeft = scrollLeft;
+  }
+
+  xscroll.addEventListener('scroll', function () {
+    scrollLeft = Math.max(0, Math.min(maxScrollLeft(), xscroll.scrollLeft));
+    requestRender();
+  }, { passive: true });
+
+  grid.addEventListener('mousedown', function (e) {
+    if (e.button !== 0) return;
+    var hit = pointerToTextPosition(e.clientX, e.clientY);
+    if (!hit) return;
+    isSelectingText = true;
+    selectionMoved = false;
+    lastPointer = { x: e.clientX, y: e.clientY };
+    selection = { start: hit, end: hit };
+    stopAutoScroll();
+    requestRender();
+    e.preventDefault();
+  });
+
+  grid.addEventListener('click', function (e) {
+    if (selectionMoved) {
+      selectionMoved = false;
+      e.preventDefault();
+      return;
+    }
+    var action = hitActionButton(e.clientX, e.clientY);
+    if (action) {
+      vscode.postMessage({
+        type: 'apply',
+        sessionId: sessionId,
+        hunkId: action.hunkId,
+        direction: action.direction,
+        anchorRatio: 0.5
+      });
+      e.preventDefault();
+      return;
+    }
+    var rect = grid.getBoundingClientRect();
+    var y = e.clientY - rect.top;
+    var rowY = (y + virtualTop) / rowHeight;
+    var rowIndex = Math.floor(rowY);
+    
+    if (rowIndex >= 0 && rowIndex < rows.length && rows[rowIndex].hunkId !== undefined) {
+      selectedHunkId = rows[rowIndex].hunkId;
+      updateDetailLayout();
+      resizeCanvases();
+      requestRender();
+    }
+  });
+
+  function hitActionButton(clientX, clientY) {
+    var rect = grid.getBoundingClientRect();
+    var localX = clientX - rect.left;
+    var localY = clientY - rect.top;
+    var paneWidth = Math.floor(grid.clientWidth / 2);
+    var side = localX < paneWidth ? 'left' : 'right';
+    var paneX = side === 'left' ? localX : localX - paneWidth;
+    for (var i = 0; i < actionButtons.length; i++) {
+      var b = actionButtons[i];
+      if (b.side !== side) continue;
+      if (paneX >= b.x && paneX <= b.x + b.w && localY >= b.y && localY <= b.y + b.h) return b;
+    }
+    return undefined;
+  }
+
+  scrollbar.addEventListener('click', function (e) {
+    if (e.target !== scrollbar) return;
+    var rect = scrollbar.getBoundingClientRect();
+    virtualTop = ((e.clientY - rect.top) / rect.height) * maxTop();
+    requestRender();
+  });
+
+  thumb.addEventListener('mousedown', function (e) {
+    dragging = true;
+    dragOffset = e.offsetY;
+    e.preventDefault();
+  });
+
+  document.addEventListener('mousemove', function (e) {
+    if (dragging) {
+      var rect = scrollbar.getBoundingClientRect();
+      var h = thumb.offsetHeight;
+      var y = Math.max(0, Math.min(rect.height - h, e.clientY - rect.top - dragOffset));
+      virtualTop = (y / Math.max(1, rect.height - h)) * maxTop();
+      requestRender();
+      return;
+    }
+    if (isSelectingText) {
+      lastPointer = { x: e.clientX, y: e.clientY };
+      updateSelectionFromPointer(e.clientX, e.clientY);
+      startAutoScroll();
+      e.preventDefault();
+    }
+  });
+
+  document.addEventListener('mouseup', function () {
+    dragging = false;
+    if (isSelectingText) {
+      isSelectingText = false;
+      stopAutoScroll();
+      requestRender();
+    }
+  });
+
+  document.addEventListener('copy', function (e) {
+    var text = getSelectedText();
+    if (!text) return;
+    e.clipboardData.setData('text/plain', text);
+    e.preventDefault();
+  });
+
+  function pointerToTextPosition(clientX, clientY) {
+    var rect = grid.getBoundingClientRect();
+    var localX = clientX - rect.left;
+    var localY = clientY - rect.top;
+    if (localY < 0 || localY > grid.clientHeight) return undefined;
+    var paneWidth = Math.floor(grid.clientWidth / 2);
+    var side = localX < paneWidth ? 'left' : 'right';
+    var paneX = side === 'left' ? localX : localX - paneWidth;
+    if (paneX < lineNumberWidth + gutterWidth) return undefined;
+    var rowIndex = Math.floor((localY + virtualTop) / rowHeight);
+    if (rowIndex < 0 || rowIndex >= rows.length) return undefined;
+    var text = getRowCsvText(rows[rowIndex], side);
+    var textX = Math.max(0, paneX - lineNumberWidth - gutterWidth + scrollLeft);
+    return { side: side, row: rowIndex, ch: charIndexAtX(text, textX) };
+  }
+
+  function updateSelectionFromPointer(clientX, clientY) {
+    var hit = pointerToTextPosition(clientX, clientY);
+    if (!hit || !selection || hit.side !== selection.start.side) return;
+    if (hit.row !== selection.end.row || hit.ch !== selection.end.ch) selectionMoved = true;
+    selection.end = hit;
+    requestRender();
+  }
+
+  function getRowCsvText(row, side) {
+    var raw = side === 'left' ? row.left : row.right;
+    var values = Papa.parse(raw || '', { delimiter: ',', skipEmptyLines: false }).data[0] || [''];
+    var otherRaw = side === 'left' ? row.right : row.left;
+    var other = Papa.parse(otherRaw || '', { delimiter: ',', skipEmptyLines: false }).data[0] || [''];
+    return csvLineText(values, Math.max(values.length, other.length, 1));
+  }
+
+  function charIndexAtX(text, x) {
+    var ctx = leftCtx;
+    setCanvasTextStyle(ctx);
+    if (x <= 0) return 0;
+    var low = 0;
+    var high = text.length;
+    while (low < high) {
+      var mid = Math.ceil((low + high) / 2);
+      if (ctx.measureText(text.slice(0, mid)).width <= x) low = mid;
+      else high = mid - 1;
+    }
+    return low;
+  }
+
+  function getSelectedText() {
+    var normalized = normalizedSelection();
+    if (!normalized) return '';
+    var lines = [];
+    for (var row = normalized.start.row; row <= normalized.end.row; row++) {
+      var text = getRowCsvText(rows[row], normalized.side);
+      var start = row === normalized.start.row ? normalized.start.ch : 0;
+      var end = row === normalized.end.row ? normalized.end.ch : text.length;
+      lines.push(text.slice(Math.max(0, start), Math.max(0, end)));
+    }
+    return lines.join('\n');
+  }
+
+  function startAutoScroll() {
+    if (autoScrollFrame) return;
+    autoScrollFrame = requestAnimationFrame(autoScrollStep);
+  }
+
+  function stopAutoScroll() {
+    if (autoScrollFrame) cancelAnimationFrame(autoScrollFrame);
+    autoScrollFrame = 0;
+  }
+
+  function autoScrollStep() {
+    autoScrollFrame = 0;
+    if (!isSelectingText || !lastPointer) return;
+    var rect = grid.getBoundingClientRect();
+    var paneRect = getActiveSelectionPaneRect(rect);
+    var edge = 42;
+    var dx = 0;
+    var dy = 0;
+    if (lastPointer.x < paneRect.left + edge) dx = -Math.ceil((paneRect.left + edge - lastPointer.x) * 0.45);
+    else if (lastPointer.x > paneRect.right - edge) dx = Math.ceil((lastPointer.x - (paneRect.right - edge)) * 0.45);
+    if (lastPointer.y < rect.top + edge) dy = -Math.ceil((rect.top + edge - lastPointer.y) * 0.65);
+    else if (lastPointer.y > rect.bottom - edge) dy = Math.ceil((lastPointer.y - (rect.bottom - edge)) * 0.65);
+    if (dx !== 0) {
+      scrollLeft = Math.max(0, Math.min(maxScrollLeft(), scrollLeft + dx));
+      syncHorizontal();
+    }
+    if (dy !== 0) {
+      virtualTop = Math.max(0, Math.min(maxTop(), virtualTop + dy));
+    }
+    if (dx !== 0 || dy !== 0) {
+      updateSelectionFromPointer(lastPointer.x, lastPointer.y);
+      requestRender();
+    }
+    if (isSelectingText) startAutoScroll();
+  }
+
+  function getActiveSelectionPaneRect(gridRect) {
+    var paneWidth = Math.floor(grid.clientWidth / 2);
+    var side = selection && selection.start ? selection.start.side : 'left';
+    if (side === 'right') {
+      return { left: gridRect.left + paneWidth, right: gridRect.left + paneWidth * 2 };
+    }
+    return { left: gridRect.left, right: gridRect.left + paneWidth };
+  }
+
+  function renderOverview() {
+    var width = overviewCanvas.clientWidth;
+    var height = overviewCanvas.clientHeight;
+    overviewCtx.clearRect(0, 0, width, height);
+    overviewHunks = [];
+    var total = Math.max(rows.length, 1);
+    var hunkFirst = new Map();
+    for (var k = 0; k < rows.length; k++) {
+      var r = rows[k];
+      if (r.kind === 'same' || r.hunkId === undefined) continue;
+      if (!hunkFirst.has(r.hunkId)) hunkFirst.set(r.hunkId, r.id);
+    }
+    var markColor = getComputedStyle(document.documentElement).getPropertyValue('--vscode-editorOverviewRuler-modifiedForeground') || '#1f9d55';
+    var now = Date.now();
+    hunkFirst.forEach(function (id, hunk) {
+      var top = Math.max(0, Math.min(height - 5, Math.round((id / total) * height)));
+      var mark = { hunk: hunk, top: top, height: 5 };
+      overviewHunks.push(mark);
+      overviewCtx.fillStyle = markColor;
+      overviewCtx.fillRect(3, top, 10, mark.height);
+      if (flashedHunkId === hunk && now < flashUntil) {
+        overviewCtx.strokeStyle = '#ffffff';
+        overviewCtx.lineWidth = 1;
+        overviewCtx.strokeRect(2.5, top - 1.5, 11, mark.height + 3);
+      }
+    });
+  }
+
+  overviewCanvas.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    var rect = overviewCanvas.getBoundingClientRect();
+    var y = ev.clientY - rect.top;
+    var closest = undefined;
+    var closestDistance = Infinity;
+    for (var i = 0; i < overviewHunks.length; i++) {
+      var mark = overviewHunks[i];
+      var distance = Math.abs(y - (mark.top + mark.height / 2));
+      if (distance < closestDistance) {
+        closest = mark;
+        closestDistance = distance;
+      }
+    }
+    if (closest) scrollToHunk(closest.hunk);
+  });
+
+  function scrollToHunk(id) {
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].hunkId === id) {
+        virtualTop = Math.max(0, (rows[i].id * rowHeight) - Math.floor(grid.clientHeight / 2));
+        requestRender();
+        flashHunk(id);
+        return;
+      }
+    }
+  }
+
+  function flashHunkIfNeeded() {
+    if (lastAppliedHunkId !== undefined) {
+      setTimeout(function () { flashHunk(lastAppliedHunkId); }, 0);
+    }
+  }
+
+  function flashHunk(id) {
+    flashedHunkId = id;
+    flashUntil = Date.now() + 900;
+    renderOverview();
+    setTimeout(function () {
+      if (flashedHunkId === id && Date.now() >= flashUntil) {
+        flashedHunkId = undefined;
+        renderOverview();
+      }
+    }, 900);
+  }
+
+  function goLine(n) {
+    var i = lineToIndexLeft.get(n);
+    if (i === undefined) i = lineToIndexRight.get(n);
+    if (i !== undefined) {
+      virtualTop = Math.max(0, (i * rowHeight) - Math.floor(grid.clientHeight / 2));
+      requestRender();
+    }
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.ctrlKey && e.key.toLowerCase() === 'g') {
+      e.preventDefault();
+      goto.style.display = 'block';
+      gotoInput.value = '';
+      gotoInput.focus();
+    } else if (e.key === 'Escape') {
+      goto.style.display = 'none';
+    }
+  });
+
+  gotoInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      var n = Number(gotoInput.value);
+      if (isFinite(n)) goLine(n);
+      goto.style.display = 'none';
+    }
+  });
+
+  window.addEventListener('resize', function () {
+    resizeCanvases();
+    requestRender();
+  });
+
+  applyZoom();
+})();
+</script>
+
+</body>
+</html>

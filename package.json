@@ -1,0 +1,113 @@
+{
+  "name": "excel-text-diff",
+  "displayName": "Excel Text Diff",
+  "description": "Compare two text files with VS Code diff, or split two Excel files into CSV sheets and compare matching sheets.",
+  "version": "0.2.21",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.89.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "excelTextDiff",
+          "title": "Excel Diff",
+          "icon": "media/excel-diff.svg"
+        }
+      ]
+    },
+    "views": {
+      "excelTextDiff": [
+        {
+          "id": "excelTextDiff.panel",
+          "name": "File Compare"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "excelTextDiff.selectFirst",
+        "title": "Select First File",
+        "icon": "$(file)"
+      },
+      {
+        "command": "excelTextDiff.selectSecond",
+        "title": "Select Second File",
+        "icon": "$(file)"
+      },
+      {
+        "command": "excelTextDiff.clear",
+        "title": "Clear Temporary Files",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "excelTextDiff.compareSheet",
+        "title": "Compare Sheet",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "excelTextDiff.applyLeftToRight",
+        "title": "Apply Left Hunk to Right",
+        "icon": "$(arrow-right)"
+      },
+      {
+        "command": "excelTextDiff.applyRightToLeft",
+        "title": "Apply Right Hunk to Left",
+        "icon": "$(arrow-left)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "excelTextDiff.selectFirst",
+          "when": "view == excelTextDiff.panel",
+          "group": "navigation@1"
+        },
+        {
+          "command": "excelTextDiff.selectSecond",
+          "when": "view == excelTextDiff.panel",
+          "group": "navigation@2"
+        },
+        {
+          "command": "excelTextDiff.clear",
+          "when": "view == excelTextDiff.panel",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "excelTextDiff.compareSheet",
+          "when": "view == excelTextDiff.panel && viewItem == excelTextDiff.sheet.first",
+          "group": "inline@1"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p ./ --noEmit",
+    "compile": "npm run typecheck && node ./scripts/build.js",
+    "watch": "tsc -watch -p ./ --noEmit",
+    "package": "npm run compile && npx @vscode/vsce package --allow-missing-repository",
+    "install:vscode": "npm run package && node ./scripts/install-vscode.js"
+  },
+  "dependencies": {
+    "papaparse": "^5.5.3",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.2",
+    "@types/papaparse": "^5.5.2",
+    "@types/vscode": "^1.89.0",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.4.5"
+  }
+}
